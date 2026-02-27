@@ -117,19 +117,10 @@ Contributions, bug reports, or feature requests are welcome! Please open an issu
 
 ***
 
-## License
-
-MIT License.
-
-
-https://github.com/user-attachments/assets/e39ab94c-d1d5-4abb-80e2-ba369ef2d900
 
 
 
 
 
 
-
-
-Uploading resume-optimizer.mp4…
 
