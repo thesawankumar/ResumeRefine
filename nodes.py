@@ -12,13 +12,18 @@ from langchain_core.output_parsers import PydanticOutputParser
 
 load_dotenv(find_dotenv())
 
+# =========================
+# DEFAULTS
+# =========================
+DEFAULT_EMBEDDING_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
+DEFAULT_GENERATIVE_MODEL = "llama-3.1-8b-instant"
+
 
 # =========================
 # SAFE HELPERS
 # =========================
 
 def extract_json(text: str):
-    """Extract JSON block from LLM response safely."""
     try:
         match = re.search(r"\{.*\}", text, re.DOTALL)
         if match:
@@ -29,7 +34,6 @@ def extract_json(text: str):
 
 
 def to_serializable(obj):
-    """Convert Pydantic models to dict safely."""
     if hasattr(obj, "model_dump"):
         return obj.model_dump()
     return obj
@@ -87,16 +91,14 @@ def embed_documents(state):
         if not documents:
             raise ValueError("No documents to embed")
 
-        embedder = HuggingFaceEmbeddings(
-            model_name=state.get(
-                "embedding_model",
-                "sentence-transformers/all-MiniLM-L6-v2"
-            )
-        )
+        # Always fallback to default — never pass None to HuggingFaceEmbeddings
+        embedding_model = state.get("embedding_model") or DEFAULT_EMBEDDING_MODEL
 
+        embedder = HuggingFaceEmbeddings(model_name=embedding_model)
         vectorstore = FAISS.from_documents(documents, embedder)
 
         state["vectorstore"] = vectorstore
+        state["embedding_model"] = embedding_model  # persist back so ATS node can reuse
         return state
 
     except Exception as e:
@@ -114,7 +116,7 @@ def analyze_resume(state):
             raise ValueError("Vectorstore missing")
 
         llm = ChatGroq(
-            model_name=state.get("generative_model", "llama-3.1-8b-instant"),
+            model_name=state.get("generative_model") or DEFAULT_GENERATIVE_MODEL,
             temperature=0
         )
 
@@ -157,7 +159,7 @@ Resume Content:
 def generate_suggestions(state):
     try:
         llm = ChatGroq(
-            model_name=state.get("generative_model", "llama-3.1-8b-instant"),
+            model_name=state.get("generative_model") or DEFAULT_GENERATIVE_MODEL,
             temperature=0
         )
 
@@ -203,7 +205,7 @@ Optimization Request:
 def rewrite_resume(state):
     try:
         llm = ChatGroq(
-            model_name=state.get("generative_model", "llama-3.1-8b-instant"),
+            model_name=state.get("generative_model") or DEFAULT_GENERATIVE_MODEL,
             temperature=0.3
         )
 
@@ -222,7 +224,6 @@ Job Description:
 """
 
         response = llm.invoke(prompt)
-
         state["rewritten_resume"] = response.content
         return state
 
@@ -233,26 +234,38 @@ Job Description:
 
 
 # =========================
-# ATS SCORING
+# ATS SCORING  ← FIXED
 # =========================
 def calculate_ats_score(state):
     try:
-        embedder = HuggingFaceEmbeddings(
-            model_name=state.get("embedding_model")
-        )
+        # BUG WAS HERE: state.get("embedding_model") returned None
+        # because app.py never set it in graph_state dict
+        # Fix: always fallback to DEFAULT_EMBEDDING_MODEL
+        embedding_model = state.get("embedding_model") or DEFAULT_EMBEDDING_MODEL
+
+        embedder = HuggingFaceEmbeddings(model_name=embedding_model)
 
         resume_obj = to_serializable(state.get("resume_analysis", {}))
         resume_text = json.dumps(resume_obj)
         job_desc = state.get("job_description", "")
 
+        # If no job description, can't compute meaningful score
+        if not job_desc.strip():
+            state["ats_score"] = 0
+            return state
+
         resume_vector = embedder.embed_query(resume_text)
         job_vector = embedder.embed_query(job_desc)
 
-        similarity = np.dot(resume_vector, job_vector) / (
+        # Raw cosine similarity is [-1, 1]
+        # Old code: similarity * 100 → could give very low scores (e.g. 0.3 * 100 = 30)
+        # Fix: normalize to [0, 100] using (sim + 1) / 2
+        raw_similarity = np.dot(resume_vector, job_vector) / (
             np.linalg.norm(resume_vector) * np.linalg.norm(job_vector)
         )
+        score = round(float((raw_similarity + 1) / 2 * 100), 2)
 
-        state["ats_score"] = round(float(similarity) * 100, 2)
+        state["ats_score"] = score
         return state
 
     except Exception as e:
