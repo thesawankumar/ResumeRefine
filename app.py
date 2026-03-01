@@ -3,6 +3,15 @@ import shutil
 import tempfile
 from utils import display_pdf_preview, load_resume_documents, OPTIMIZATION_PROMPTS, generate_pdf
 from graph import create_resume_graph
+from nodes import (
+    generate_interview_questions,
+    analyze_skills_gap,
+    compare_resumes,
+    chat_with_resume,
+    embed_documents as node_embed,
+    analyze_resume as node_analyze,
+    DEFAULT_GENERATIVE_MODEL,
+)
 
 # =========================
 # PAGE CONFIG
@@ -504,7 +513,13 @@ defaults = {
     "last_result": None,
     "resume_analysis": {},
     "optimization_suggestions": {},
-    "rewritten_resume": None
+    "rewritten_resume": None,
+    # new features
+    "interview_questions": None,
+    "skills_gap": None,
+    "compare_resumes_data": [],      # list of {name, documents, analysis}
+    "compare_result": None,
+    "chat_messages": [],
 }
 for k, v in defaults.items():
     st.session_state.setdefault(k, v)
@@ -560,6 +575,14 @@ with left:
             st.error("⚠️ Please enter a Job Title or Job Description.")
         else:
             graph = create_resume_graph()
+            # Save for use in new feature tabs
+            st.session_state.job_title_saved = job_title
+            st.session_state.job_desc_saved = job_description
+            # Reset derived results when re-optimizing
+            st.session_state.interview_questions = None
+            st.session_state.skills_gap = None
+            st.session_state.chat_messages = []
+
             graph_state = {
                 "documents": st.session_state.documents,
                 "job_title": job_title,
@@ -644,14 +667,18 @@ with right:
         </div>
         """, unsafe_allow_html=True)
     else:
-        tabs = st.tabs(["📊 Analysis", "💡 Suggestions", "📄 Rewritten", "🎯 ATS Score"])
+        tabs = st.tabs(["📊 Analysis", "💡 Suggestions", "📄 Rewritten", "🎯 ATS Score",
+                        "🔍 Skills Gap", "💬 Chat"])
 
+        # ── Tab 0: Analysis ──────────────────────────────────────────────
         with tabs[0]:
             st.json(st.session_state.resume_analysis)
 
+        # ── Tab 1: Suggestions ───────────────────────────────────────────
         with tabs[1]:
             st.json(st.session_state.optimization_suggestions)
 
+        # ── Tab 2: Rewritten Resume ──────────────────────────────────────
         with tabs[2]:
             st.markdown(st.session_state.rewritten_resume)
             pdf = generate_pdf(st.session_state.rewritten_resume)
@@ -663,17 +690,200 @@ with right:
                 use_container_width=True
             )
 
+        # ── Tab 3: ATS Score ─────────────────────────────────────────────
         with tabs[3]:
             ats = st.session_state.last_result.get("ats_score", 0)
             st.metric("ATS Compatibility Score", f"{ats}%")
             st.markdown("<br>", unsafe_allow_html=True)
             st.progress(int(ats))
-            st.markdown(f"""
-            <div style="font-family:'DM Sans',sans-serif; font-size:0.82rem; color:#64748b; margin-top:12px;">
-                {'🟢 Great match! Your resume is well-optimized for this role.' if ats >= 80
-                 else '🟡 Decent score. Apply the suggestions to push above 80.' if ats >= 60
-                 else '🔴 Low match. Review the suggestions carefully to improve.'}
-            </div>
-            """, unsafe_allow_html=True)
+            verdict = (
+                "🟢 Great match! Your resume is well-optimized for this role." if ats >= 80
+                else "🟡 Decent score. Apply the suggestions to push above 80." if ats >= 60
+                else "🔴 Low match. Review the suggestions carefully to improve."
+            )
+            st.caption(verdict)
+
+        # ── Tab 4: Interview Prep ─────────────────────────────────────────
+        with tabs[4]:
+            if not st.session_state.interview_questions:
+                if st.button("🎤 Generate Interview Questions", use_container_width=True):
+                    with st.spinner("Generating interview questions..."):
+                        qs = generate_interview_questions(
+                            st.session_state.resume_analysis,
+                            st.session_state.get("job_title_saved", ""),
+                            st.session_state.get("job_desc_saved", ""),
+                        )
+                    st.session_state.interview_questions = qs
+                    st.rerun()
+            else:
+                if st.button("🔄 Regenerate", use_container_width=False):
+                    st.session_state.interview_questions = None
+                    st.rerun()
+
+                cat_colors = {
+                    "Technical": ("🔧", "#6366f1"),
+                    "Behavioural": ("🧠", "#10b981"),
+                    "Situational": ("💼", "#f59e0b"),
+                }
+                for i, q in enumerate(st.session_state.interview_questions, 1):
+                    cat = q.get("category", "General")
+                    icon, color = cat_colors.get(cat, ("❓", "#94a3b8"))
+                    with st.expander(f"{icon} Q{i}: {q.get('question', '')}"):
+                        st.caption(f"**Category:** {cat}")
+                        st.info(f"💡 **Answer Hint:** {q.get('hint', '')}")
+
+        # ── Tab 5: Skills Gap ─────────────────────────────────────────────
+        with tabs[5]:
+            if not st.session_state.skills_gap:
+                if st.button("🔍 Analyze Skills Gap", use_container_width=True):
+                    with st.spinner("Analyzing skills gap..."):
+                        gap = analyze_skills_gap(
+                            st.session_state.resume_analysis,
+                            st.session_state.get("job_title_saved", ""),
+                            st.session_state.get("job_desc_saved", ""),
+                        )
+                    st.session_state.skills_gap = gap
+                    st.rerun()
+            else:
+                if st.button("🔄 Re-analyze", use_container_width=False):
+                    st.session_state.skills_gap = None
+                    st.rerun()
+
+                gap = st.session_state.skills_gap
+                match_pct = gap.get("match_percentage", 0)
+
+                col_a, col_b = st.columns(2)
+                with col_a:
+                    st.metric("Skills Match", f"{match_pct:.0f}%")
+                with col_b:
+                    st.progress(int(min(match_pct, 100)))
+
+                st.markdown("---")
+                st.caption(gap.get("recommendation", ""))
+                st.markdown("---")
+
+                c1, c2, c3 = st.columns(3)
+                with c1:
+                    st.markdown("**✅ Matched Skills**")
+                    for s in gap.get("matched_skills", []):
+                        st.markdown(f"- {s}")
+                with c2:
+                    st.markdown("**❌ Missing (Critical)**")
+                    for s in gap.get("missing_skills", []):
+                        st.markdown(f"- {s}")
+                with c3:
+                    st.markdown("**🟡 Nice to Have**")
+                    for s in gap.get("nice_to_have", []):
+                        st.markdown(f"- {s}")
+
+        # ── Tab 6: Chat ───────────────────────────────────────────────────
+        with tabs[6]:
+            st.caption("Ask anything about your resume, ATS score, or how to improve for this job.")
+
+            # Display chat history
+            for msg in st.session_state.chat_messages:
+                with st.chat_message(msg["role"]):
+                    st.markdown(msg["content"])
+
+            # Chat input
+            if user_input := st.chat_input("Ask about your resume..."):
+                st.session_state.chat_messages.append({"role": "user", "content": user_input})
+                with st.chat_message("user"):
+                    st.markdown(user_input)
+
+                with st.chat_message("assistant"):
+                    with st.spinner("Thinking..."):
+                        reply = chat_with_resume(
+                            st.session_state.chat_messages,
+                            st.session_state.resume_analysis,
+                            st.session_state.get("job_title_saved", ""),
+                            st.session_state.get("job_desc_saved", ""),
+                        )
+                    st.markdown(reply)
+                st.session_state.chat_messages.append({"role": "assistant", "content": reply})
+
+            if st.session_state.chat_messages:
+                if st.button("🗑 Clear Chat", use_container_width=False):
+                    st.session_state.chat_messages = []
+                    st.rerun()
 
     st.markdown('</div>', unsafe_allow_html=True)
+
+# ════════════════════════════════════════════════════════════════════
+# MULTI-RESUME COMPARISON  (full-width section below main columns)
+# ════════════════════════════════════════════════════════════════════
+st.markdown("<br>", unsafe_allow_html=True)
+st.markdown('<div class="card">', unsafe_allow_html=True)
+st.markdown('<span class="section-label">Bonus Feature</span>', unsafe_allow_html=True)
+st.markdown('<div class="section-title">📊 Multi-Resume Comparison</div>', unsafe_allow_html=True)
+st.caption("Upload 2–3 resumes and compare them side-by-side for the same job.")
+
+upload_cols = st.columns(3)
+for ci, col in enumerate(upload_cols):
+    with col:
+        up = st.file_uploader(f"Resume {ci+1}", type=["pdf"], key=f"compare_pdf_{ci}")
+        if up:
+            already = any(r["name"] == up.name for r in st.session_state.compare_resumes_data)
+            if not already:
+                import tempfile, shutil
+                td = tempfile.mkdtemp()
+                path = f"{td}/{up.name}"
+                with open(path, "wb") as f:
+                    f.write(up.getbuffer())
+                docs = load_resume_documents(path)
+                if docs:
+                    embed_state = {"documents": docs}
+                    embed_state = node_embed(embed_state)
+                    analyze_state = {**embed_state,
+                                     "job_description": st.session_state.get("job_desc_saved", ""),
+                                     "job_title": st.session_state.get("job_title_saved", "")}
+                    analyze_state = node_analyze(analyze_state)
+                    st.session_state.compare_resumes_data.append({
+                        "name": up.name,
+                        "analysis": analyze_state.get("resume_analysis", {})
+                    })
+                    shutil.rmtree(td, ignore_errors=True)
+                    st.success(f"✓ {up.name} loaded")
+
+if len(st.session_state.compare_resumes_data) >= 2:
+    if st.button("📊 Compare Resumes", use_container_width=True):
+        with st.spinner("Comparing resumes..."):
+            result_cmp = compare_resumes(
+                st.session_state.compare_resumes_data,
+                st.session_state.get("job_title_saved", ""),
+                st.session_state.get("job_desc_saved", ""),
+            )
+        st.session_state.compare_result = result_cmp
+
+if st.session_state.compare_result:
+    cmp = st.session_state.compare_result
+    winner = cmp.get("winner", "")
+    st.success(f"🏆 Best Candidate: **{winner}** — {cmp.get('winner_reason', '')}")
+    st.markdown("---")
+
+    cmp_cols = st.columns(len(cmp.get("candidates", [])))
+    for ci, (cand, col) in enumerate(zip(cmp.get("candidates", []), cmp_cols)):
+        with col:
+            is_winner = cand.get("resume_name", "") == winner
+            border = "2px solid #10b981" if is_winner else "1px solid #334155"
+            st.markdown(
+                f'<div style="border:{border};border-radius:12px;padding:14px;">',
+                unsafe_allow_html=True
+            )
+            st.markdown(f"**{'🏆 ' if is_winner else ''}{cand.get('resume_name', 'Candidate')}")
+            st.metric("ATS Score", f"{cand.get('ats_score', 0):.1f}%")
+            st.caption(cand.get("fit_summary", ""))
+            st.markdown("**✅ Strengths**")
+            for s in cand.get("key_strengths", []):
+                st.markdown(f"- {s}")
+            st.markdown("**⚠️ Weaknesses**")
+            for w in cand.get("key_weaknesses", []):
+                st.markdown(f"- {w}")
+            st.markdown("</div>", unsafe_allow_html=True)
+
+    if st.button("🗑 Clear Comparison", use_container_width=False):
+        st.session_state.compare_resumes_data = []
+        st.session_state.compare_result = None
+        st.rerun()
+
+st.markdown('</div>', unsafe_allow_html=True)
