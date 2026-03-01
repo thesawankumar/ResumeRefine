@@ -668,7 +668,7 @@ with right:
         """, unsafe_allow_html=True)
     else:
         tabs = st.tabs(["📊 Analysis", "💡 Suggestions", "📄 Rewritten", "🎯 ATS Score",
-                        "🔍 Skills Gap", "💬 Chat"])
+                         "🎤 Interview Prep", "🔍 Skills Gap", "💬 Chat"])
 
         # ── Tab 0: Analysis ──────────────────────────────────────────────
         with tabs[0]:
@@ -705,76 +705,108 @@ with right:
 
         # ── Tab 4: Interview Prep ─────────────────────────────────────────
         with tabs[4]:
-            if not st.session_state.interview_questions:
-                if st.button("🎤 Generate Interview Questions", use_container_width=True):
-                    with st.spinner("Generating interview questions..."):
-                        qs = generate_interview_questions(
-                            st.session_state.resume_analysis,
-                            st.session_state.get("job_title_saved", ""),
-                            st.session_state.get("job_desc_saved", ""),
-                        )
+            col_gen, col_regen = st.columns([3, 1])
+            with col_gen:
+                gen_btn = st.button("🎤 Generate Interview Questions", 
+                                     use_container_width=True,
+                                     key="gen_interview_btn")
+            with col_regen:
+                regen_btn = st.button("🔄 Reset", key="regen_interview_btn",
+                                       use_container_width=True)
+
+            if regen_btn:
+                st.session_state.interview_questions = None
+                st.rerun()
+
+            if gen_btn:
+                with st.spinner("Generating 10 interview questions..."):
+                    qs = generate_interview_questions(
+                        st.session_state.resume_analysis,
+                        st.session_state.get("job_title_saved", ""),
+                        st.session_state.get("job_desc_saved", ""),
+                    )
+                if qs:
                     st.session_state.interview_questions = qs
                     st.rerun()
-            else:
-                if st.button("🔄 Regenerate", use_container_width=False):
-                    st.session_state.interview_questions = None
-                    st.rerun()
+                else:
+                    st.error("❌ Could not generate questions. Try again.")
 
+            if st.session_state.interview_questions:
                 cat_colors = {
-                    "Technical": ("🔧", "#6366f1"),
-                    "Behavioural": ("🧠", "#10b981"),
-                    "Situational": ("💼", "#f59e0b"),
+                    "Technical":    ("🔧", "#6366f1"),
+                    "Behavioural":  ("🧠", "#10b981"),
+                    "Situational":  ("💼", "#f59e0b"),
                 }
+                st.markdown(f"**{len(st.session_state.interview_questions)} questions generated**")
+                st.markdown("---")
                 for i, q in enumerate(st.session_state.interview_questions, 1):
                     cat = q.get("category", "General")
-                    icon, color = cat_colors.get(cat, ("❓", "#94a3b8"))
-                    with st.expander(f"{icon} Q{i}: {q.get('question', '')}"):
+                    icon, _ = cat_colors.get(cat, ("❓", "#94a3b8"))
+                    question_text = q.get("question", "")
+                    hint_text = q.get("hint", "")
+                    with st.expander(f"{icon} Q{i}: {question_text}"):
                         st.caption(f"**Category:** {cat}")
-                        st.info(f"💡 **Answer Hint:** {q.get('hint', '')}")
+                        if hint_text:
+                            st.info(f"💡 **Answer Hint:** {hint_text}")
+            elif not gen_btn:
+                st.caption("Click **Generate Interview Questions** to get started.")
 
         # ── Tab 5: Skills Gap ─────────────────────────────────────────────
         with tabs[5]:
-            if not st.session_state.skills_gap:
-                if st.button("🔍 Analyze Skills Gap", use_container_width=True):
-                    with st.spinner("Analyzing skills gap..."):
-                        gap = analyze_skills_gap(
-                            st.session_state.resume_analysis,
-                            st.session_state.get("job_title_saved", ""),
-                            st.session_state.get("job_desc_saved", ""),
-                        )
-                    st.session_state.skills_gap = gap
-                    st.rerun()
-            else:
-                if st.button("🔄 Re-analyze", use_container_width=False):
-                    st.session_state.skills_gap = None
-                    st.rerun()
+            sg_col1, sg_col2 = st.columns([3, 1])
+            with sg_col1:
+                sg_btn = st.button("🔍 Analyze Skills Gap", use_container_width=True, key="skills_gap_btn")
+            with sg_col2:
+                sg_reset = st.button("🔄 Reset", use_container_width=True, key="skills_gap_reset")
 
+            if sg_reset:
+                st.session_state.skills_gap = None
+                st.rerun()
+
+            if sg_btn:
+                with st.spinner("Analyzing skills gap..."):
+                    gap = analyze_skills_gap(
+                        st.session_state.resume_analysis,
+                        st.session_state.get("job_title_saved", ""),
+                        st.session_state.get("job_desc_saved", ""),
+                    )
+                st.session_state.skills_gap = gap
+                st.rerun()
+
+            if st.session_state.skills_gap:
                 gap = st.session_state.skills_gap
-                match_pct = gap.get("match_percentage", 0)
+                match_pct = float(gap.get("match_percentage", 0))
 
-                col_a, col_b = st.columns(2)
+                col_a, col_b = st.columns([1, 2])
                 with col_a:
                     st.metric("Skills Match", f"{match_pct:.0f}%")
                 with col_b:
+                    st.markdown("<br>", unsafe_allow_html=True)
                     st.progress(int(min(match_pct, 100)))
 
-                st.markdown("---")
-                st.caption(gap.get("recommendation", ""))
+                rec = gap.get("recommendation", "")
+                if rec:
+                    st.info(f"💡 {rec}")
                 st.markdown("---")
 
                 c1, c2, c3 = st.columns(3)
                 with c1:
-                    st.markdown("**✅ Matched Skills**")
-                    for s in gap.get("matched_skills", []):
+                    matched = gap.get("matched_skills", [])
+                    st.markdown(f"**✅ Matched ({len(matched)})**")
+                    for s in matched:
                         st.markdown(f"- {s}")
                 with c2:
-                    st.markdown("**❌ Missing (Critical)**")
-                    for s in gap.get("missing_skills", []):
+                    missing = gap.get("missing_skills", [])
+                    st.markdown(f"**❌ Missing ({len(missing)})**")
+                    for s in missing:
                         st.markdown(f"- {s}")
                 with c3:
-                    st.markdown("**🟡 Nice to Have**")
-                    for s in gap.get("nice_to_have", []):
+                    nth = gap.get("nice_to_have", [])
+                    st.markdown(f"**🟡 Nice to Have ({len(nth)})**")
+                    for s in nth:
                         st.markdown(f"- {s}")
+            elif not sg_btn:
+                st.caption("Click **Analyze Skills Gap** to compare your resume against the job.")
 
         # ── Tab 6: Chat ───────────────────────────────────────────────────
         with tabs[6]:

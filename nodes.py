@@ -24,13 +24,46 @@ DEFAULT_GENERATIVE_MODEL = "llama-3.1-8b-instant"
 # =========================
 
 def extract_json(text: str):
+    """Extract JSON from LLM response - handles markdown fences, objects, arrays."""
     try:
+        # Strip markdown code fences first
+        text = re.sub(r"```(?:json)?\s*", "", text).strip()
+        text = text.replace("```", "").strip()
+        # Try to find JSON object
         match = re.search(r"\{.*\}", text, re.DOTALL)
+        if match:
+            return match.group(0)
+        # Try JSON array
+        match = re.search(r"\[.*\]", text, re.DOTALL)
         if match:
             return match.group(0)
         return text
     except:
         return text
+
+
+def safe_resume_json(resume_analysis) -> str:
+    """Safely convert resume_analysis (Pydantic or dict) to JSON string."""
+    try:
+        if hasattr(resume_analysis, "model_dump"):
+            return json.dumps(resume_analysis.model_dump())
+        if isinstance(resume_analysis, dict):
+            # Values might themselves be Pydantic objects
+            serializable = {}
+            for k, v in resume_analysis.items():
+                if hasattr(v, "model_dump"):
+                    serializable[k] = v.model_dump()
+                elif isinstance(v, list):
+                    serializable[k] = [
+                        item.model_dump() if hasattr(item, "model_dump") else item
+                        for item in v
+                    ]
+                else:
+                    serializable[k] = v
+            return json.dumps(serializable)
+        return json.dumps(resume_analysis)
+    except Exception:
+        return "{}"
 
 
 def to_serializable(obj):
@@ -294,16 +327,25 @@ class InterviewQuestionsSchema(BaseModel):
 
 interview_parser = PydanticOutputParser(pydantic_object=InterviewQuestionsSchema)
 
-def generate_interview_questions(resume_analysis: dict, job_title: str, job_description: str,
+def generate_interview_questions(resume_analysis, job_title: str, job_description: str,
                                   model: str = DEFAULT_GENERATIVE_MODEL) -> list:
     llm = ChatGroq(model_name=model, temperature=0.4)
-    resume_json = json.dumps(to_serializable(resume_analysis))
+    resume_json = safe_resume_json(resume_analysis)
+
+    # Simplified prompt — no format instructions to avoid confusion
     prompt = f"""You are an expert technical interviewer.
 Generate exactly 10 interview questions based on the candidate's resume and job.
-Mix: 4 Technical, 3 Behavioural, 3 Situational questions.
-For each question add a short 'hint' (1 sentence) on what a strong answer should cover.
-Return ONLY valid JSON.
-{interview_parser.get_format_instructions()}
+Mix: 4 Technical questions, 3 Behavioural questions, 3 Situational questions.
+For each question add a short 'hint' (1 sentence) on what a strong answer covers.
+
+Return ONLY a valid JSON object in this exact format:
+{{
+  "questions": [
+    {{"question": "...", "category": "Technical", "hint": "..."}},
+    {{"question": "...", "category": "Behavioural", "hint": "..."}},
+    {{"question": "...", "category": "Situational", "hint": "..."}}
+  ]
+}}
 
 Resume Analysis:
 {resume_json}
@@ -311,14 +353,29 @@ Resume Analysis:
 Job Title: {job_title}
 Job Description: {job_description}
 """
-    resp = llm.invoke(prompt)
-    json_text = extract_json(resp.content)
     try:
-        parsed = interview_parser.parse(json_text)
-        return [q.model_dump() for q in parsed.questions]
-    except Exception:
-        raw = json.loads(json_text)
-        return raw.get("questions", [])
+        resp = llm.invoke(prompt)
+        raw_text = resp.content
+        json_text = extract_json(raw_text)
+        data = json.loads(json_text)
+        questions = data.get("questions", data) if isinstance(data, dict) else data
+        # Normalise — ensure each item is a dict with required keys
+        result = []
+        for q in questions:
+            if isinstance(q, dict):
+                result.append({
+                    "question": q.get("question", ""),
+                    "category":  q.get("category", "General"),
+                    "hint":      q.get("hint", ""),
+                })
+        return result
+    except Exception as e:
+        # Last-resort: try pydantic parser
+        try:
+            parsed = interview_parser.parse(json_text)
+            return [q.model_dump() for q in parsed.questions]
+        except Exception:
+            return []
 
 
 # =========================
@@ -333,14 +390,21 @@ class SkillsGapSchema(BaseModel):
 
 skills_gap_parser = PydanticOutputParser(pydantic_object=SkillsGapSchema)
 
-def analyze_skills_gap(resume_analysis: dict, job_title: str, job_description: str,
+def analyze_skills_gap(resume_analysis, job_title: str, job_description: str,
                         model: str = DEFAULT_GENERATIVE_MODEL) -> dict:
     llm = ChatGroq(model_name=model, temperature=0)
-    resume_json = json.dumps(to_serializable(resume_analysis))
+    resume_json = safe_resume_json(resume_analysis)
     prompt = f"""You are a talent acquisition expert.
-Compare the candidate's skills against job requirements.
-Return ONLY valid JSON.
-{skills_gap_parser.get_format_instructions()}
+Compare the candidate's skills against the job requirements.
+
+Return ONLY a valid JSON object in this exact format:
+{{
+  "matched_skills": ["skill1", "skill2"],
+  "missing_skills": ["skill3", "skill4"],
+  "nice_to_have": ["skill5"],
+  "match_percentage": 72.5,
+  "recommendation": "Short 2-3 sentence recommendation."
+}}
 
 Resume Analysis:
 {resume_json}
@@ -348,13 +412,24 @@ Resume Analysis:
 Job Title: {job_title}
 Job Description: {job_description}
 """
-    resp = llm.invoke(prompt)
-    json_text = extract_json(resp.content)
     try:
-        parsed = skills_gap_parser.parse(json_text)
-        return parsed.model_dump()
+        resp = llm.invoke(prompt)
+        json_text = extract_json(resp.content)
+        data = json.loads(json_text)
+        return {
+            "matched_skills": data.get("matched_skills", []),
+            "missing_skills": data.get("missing_skills", []),
+            "nice_to_have":   data.get("nice_to_have", []),
+            "match_percentage": float(data.get("match_percentage", 0)),
+            "recommendation": data.get("recommendation", ""),
+        }
     except Exception:
-        return json.loads(json_text)
+        try:
+            parsed = skills_gap_parser.parse(json_text)
+            return parsed.model_dump()
+        except Exception:
+            return {"matched_skills": [], "missing_skills": [], "nice_to_have": [],
+                    "match_percentage": 0, "recommendation": "Could not analyze."}
 
 
 # =========================
@@ -423,7 +498,7 @@ Job Description: {job_description}
 def chat_with_resume(messages: list, resume_analysis: dict, job_title: str,
                       job_description: str, model: str = DEFAULT_GENERATIVE_MODEL) -> str:
     llm = ChatGroq(model_name=model, temperature=0.5)
-    resume_json = json.dumps(to_serializable(resume_analysis))
+    resume_json = safe_resume_json(resume_analysis)
     system = f"""You are an expert career coach and resume consultant.
 You have the candidate's resume analysis and target job info.
 Answer questions, suggest improvements, explain ATS scores, give career advice.
